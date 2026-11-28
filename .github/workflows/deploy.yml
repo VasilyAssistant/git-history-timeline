@@ -68,7 +68,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GH_TIMELINE_TOKEN }}
         run: |
           # Run the generator (creates both index.html and index-embed.html)
-          node src/index.js --org VasilyAssistant --authors Vasily-agent,git@heyvasily.com
+          node src/index.js --org VasilyAssistant --authors 'vasilyassistant[bot],Vasily-agent,git@heyvasily.com'
       
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
