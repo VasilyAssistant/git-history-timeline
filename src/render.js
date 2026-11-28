@@ -43,7 +43,7 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
         </div>
         <div class="stat">
           <span class="stat-value">${repoCount}</span>
-          <span>repositories</span>
+          <span>public repositories</span>
         </div>
         <div class="stat">
           <span class="stat-value">${years.length}</span>
@@ -62,7 +62,7 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
         </div>
         <div class="stat">
           <span class="stat-value">${repoCount}</span>
-          <span>repositories</span>
+          <span>public repositories</span>
         </div>
         <div class="stat">
           <span class="stat-value">${years.length}</span>
@@ -792,7 +792,7 @@ function renderRepos(repos, totalCommits) {
   const max = repos[0].count;
   const rows = repos.map(repo => {
     const name = repo.private
-      ? `${escapeHtml(repo.name)} (${repo.repoCount})`
+      ? escapeHtml(repo.name)
       : `<a href="https://github.com/${escapeHtml(repo.name)}">${escapeHtml(repo.name)}</a>`;
     const share = totalCommits > 0 ? Math.round((repo.count / totalCommits) * 100) : 0;
     const width = max > 0 ? ((repo.count / max) * 100).toFixed(1) : 0;

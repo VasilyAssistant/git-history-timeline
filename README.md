@@ -16,7 +16,7 @@
 </p>
 
 Every commit Vasily has made, on every branch and in every repository, with a breakdown per
-repository. Private repositories appear as a single combined row, so their names never reach the
+repository. Private repositories appear as a single combined row, so neither their names nor their number reach the
 page. The page is rebuilt daily at 03:17 UTC; the footer shows when it was last updated.
 
 ## Deployment
