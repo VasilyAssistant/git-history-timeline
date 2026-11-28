@@ -10,9 +10,7 @@
 export function aggregateCommits(commits) {
   const byDate = {};      // "2025-01-13" -> count
   const byYear = {};      // "2025" -> { "2025-01-13" -> count, ... }
-  const repoSet = new Set();
   const publicRepoCounts = {};     // "owner/name" -> count
-  const privateRepoSet = new Set();
   let privateCommits = 0;
   
   for (const commit of commits) {
@@ -30,12 +28,10 @@ export function aggregateCommits(commits) {
     }
     byYear[year][dateKey] = (byYear[year][dateKey] || 0) + 1;
     
-    // Track repos; private ones are only counted, never named
-    repoSet.add(commit.repo);
+    // Track repos; private ones are neither named nor counted
     if (commit.private === false) {
       publicRepoCounts[commit.repo] = (publicRepoCounts[commit.repo] || 0) + 1;
     } else {
-      privateRepoSet.add(commit.repo);
       privateCommits++;
     }
   }
@@ -43,7 +39,7 @@ export function aggregateCommits(commits) {
   const repos = Object.entries(publicRepoCounts)
     .map(([name, count]) => ({ name, count, private: false }));
   if (privateCommits > 0) {
-    repos.push({ name: 'Private repositories', count: privateCommits, private: true, repoCount: privateRepoSet.size });
+    repos.push({ name: 'Private repositories', count: privateCommits, private: true });
   }
   repos.sort((a, b) => b.count - a.count);
   
@@ -62,7 +58,7 @@ export function aggregateCommits(commits) {
     byYear,
     yearTotals,
     yearMaxDaily,  // Per-year max for proper color scaling
-    repoCount: repoSet.size,
+    repoCount: Object.keys(publicRepoCounts).length, // public only, so the private count cannot be inferred
     repos,         // Per-repository totals, all private repos merged into one row
     years: Object.keys(byYear).sort((a, b) => b - a) // Descending
   };
