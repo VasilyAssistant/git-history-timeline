@@ -22,6 +22,7 @@ page. The page is rebuilt daily.
 ## Deployment
 
 The deploy workflow builds the page for the `VasilyAssistant` organization and the authors
+`vasilyassistant[bot]` (the GitHub App that authors squash-merged pull requests),
 `Vasily-agent` and `git@heyvasily.com`. It needs:
 
 - secret `GH_TIMELINE_TOKEN`: a fine-grained token with resource owner `VasilyAssistant`,
