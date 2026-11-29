@@ -19,6 +19,14 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const CACHE_DIR = join(__dirname, '..', '.cache');
 const REPO_CACHE_FILE = join(CACHE_DIR, 'repos.json');
 
+// CI logs are public: repository counts there would reveal how many private
+// repositories exist, so print them only in local runs.
+const HIDE_REPO_COUNTS = Boolean(process.env.CI);
+
+function repoCountSuffix(count) {
+  return HIDE_REPO_COUNTS ? '' : ` across ${count} repositories`;
+}
+
 const API_BASE = 'https://api.github.com';
 const MAX_CONCURRENT = 5;
 const COMMITS_PER_PAGE = 100;
@@ -313,7 +321,9 @@ export async function fetchAllCommits(token, targetUser = null, repoFilter = 'al
     }
     
     const skippedCount = repos.length - reposToUpdate.length;
-    console.log(`   Found ${repos.length} repositories (${skippedCount} cached, ${reposToUpdate.length} to update)`);
+    if (!HIDE_REPO_COUNTS) {
+      console.log(`   Found ${repos.length} repositories (${skippedCount} cached, ${reposToUpdate.length} to update)`);
+    }
   
     let processedRepos = 0;
     let newCommitsInPhase1 = 0;
@@ -322,7 +332,7 @@ export async function fetchAllCommits(token, targetUser = null, repoFilter = 'al
     if (reposToUpdate.length > 0) {
       await processInParallel(reposToUpdate, async (repo) => {
         processedRepos++;
-        const progress = `[${processedRepos}/${reposToUpdate.length}]`;
+        const progress = HIDE_REPO_COUNTS ? '' : `[${processedRepos}/${reposToUpdate.length}]`;
         
         try {
           // Get all branches
@@ -382,11 +392,13 @@ export async function fetchAllCommits(token, targetUser = null, repoFilter = 'al
       
       // Clear progress line
       process.stdout.write('\r' + ' '.repeat(80) + '\r');
-      console.log(`✓ Processed ${reposToUpdate.length} updated repositories`);
+      if (!HIDE_REPO_COUNTS) {
+        console.log(`✓ Processed ${reposToUpdate.length} updated repositories`);
+      }
       console.log(`✓ Found ${newCommitsInPhase1} new commits`);
     }
     
-    console.log(`✓ Total: ${commitMap.size} unique commits across ${repoSet.size} repos`);
+    console.log(`✓ Total: ${commitMap.size} unique commits${repoCountSuffix(repoSet.size)}`);
   }
   
   // === PHASE 2: Search for external contributions (skip if owned or forks only) ===
@@ -402,9 +414,10 @@ export async function fetchAllCommits(token, targetUser = null, repoFilter = 'al
   cache.commits = allCommits;
   cache.lastUpdated = new Date().toISOString();
   saveRepoCache(cache);
-  console.log(`\n💾 Saved cache (${Object.keys(cache.repos).length} repos, ${allCommits.length} commits)`);
+  const cachedRepos = HIDE_REPO_COUNTS ? '' : `${Object.keys(cache.repos).length} repos, `;
+  console.log(`\n💾 Saved cache (${cachedRepos}${allCommits.length} commits)`);
   
-  console.log(`\n✅ Total: ${commitMap.size} unique commits across ${repoSet.size} repositories`);
+  console.log(`\n✅ Total: ${commitMap.size} unique commits${repoCountSuffix(repoSet.size)}`);
   
   return {
     username,
