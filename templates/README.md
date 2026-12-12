@@ -10,7 +10,7 @@ This folder contains HTML templates used during the build process.
 
 The `widget.html.template` is processed by `src/build-widget.js`:
 
-1. Reads commit data from `dist/widget-data.json`
+1. Reads public contribution data from `dist/widget-data.json`, written by `node src/index.js`
 2. Injects data into the `{{WIDGET_DATA}}` placeholder
 3. Outputs the final widget to `dist/widget.html`
 

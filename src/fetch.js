@@ -1,81 +1,91 @@
 /**
  * GitHub API Fetching
- * 
- * Handles all communication with the GitHub REST API.
- * Implements rate limiting, pagination, and error handling.
- * 
- * Uses two strategies to find ALL commits:
- * 1. /user/repos - Repos you own or have access to (all branches)
- * 2. /search/commits - All public repos you've contributed to
- * 
- * Includes incremental caching to avoid refetching unchanged repos.
+ *
+ * Collects public contributions. One contribution is one change landed on a
+ * public default branch:
+ * 1. a merged pull request (issue search, dated by merged_at), or
+ * 2. a direct commit that belongs to no merged pull request (commit search,
+ *    dated by author date).
+ *
+ * Every repository is checked with GET /repos/{owner}/{repo}; only those
+ * reported as private === false are kept. Any search error or incomplete
+ * search result throws, so a failed build never publishes partial data.
  */
-
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
-import { dirname, join } from 'path';
-import { fileURLToPath } from 'url';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const CACHE_DIR = join(__dirname, '..', '.cache');
-const REPO_CACHE_FILE = join(CACHE_DIR, 'repos.json');
-
-// CI logs are public: repository counts there would reveal how many private
-// repositories exist, so print them only in local runs.
-const HIDE_REPO_COUNTS = Boolean(process.env.CI);
-
-function repoCountSuffix(count) {
-  return HIDE_REPO_COUNTS ? '' : ` across ${count} repositories`;
-}
 
 const API_BASE = 'https://api.github.com';
 const MAX_CONCURRENT = 5;
-const COMMITS_PER_PAGE = 100;
-const SEARCH_DELAY_MS = 2500; // Search API has stricter rate limits (30/min)
+const SEARCH_DELAY_MS = 2500; // Search API allows 30 requests per minute
+const SEARCH_CAP = 1000;      // Search API returns at most 1000 results per query
+const PER_PAGE = 100;
+const TRANSIENT_RETRIES = 2;  // Extra attempts after a 5xx or network error
 
-/**
- * Load cached repository data
- */
-function loadRepoCache() {
-  if (existsSync(REPO_CACHE_FILE)) {
-    try {
-      return JSON.parse(readFileSync(REPO_CACHE_FILE, 'utf-8'));
-    } catch {
-      return { repos: {}, commits: [], lastSearchDate: null };
-    }
-  }
-  return { repos: {}, commits: [], lastSearchDate: null };
+function apiError(status, body, rateLimited = false) {
+  const err = new Error(`GitHub API error (${status}): ${body}`);
+  err.status = status;
+  err.rateLimited = rateLimited;
+  return err;
 }
 
 /**
- * Save repository cache
+ * Make an authenticated request to the GitHub API.
+ * Retries rate limits (up to `retries` attempts) and 5xx or network errors
+ * (up to TRANSIENT_RETRIES extra attempts). Errors carry `status` and `rateLimited`.
  */
-function saveRepoCache(cache) {
-  if (!existsSync(CACHE_DIR)) {
-    mkdirSync(CACHE_DIR, { recursive: true });
-  }
-  writeFileSync(REPO_CACHE_FILE, JSON.stringify(cache, null, 2));
-}
-
-/**
- * Make an authenticated request to the GitHub API
- */
-async function githubFetch(endpoint, token, retries = 3) {
+async function githubFetch(endpoint, token, retries = 6) {
   const url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint}`;
-  
+  let transientRetries = 0;
+
   for (let attempt = 1; attempt <= retries; attempt++) {
-    const response = await fetch(url, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Accept': 'application/vnd.github.v3+json',
-        'User-Agent': 'git-history-timeline'
+    let response;
+    try {
+      response = await fetch(url, {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Accept': 'application/vnd.github.v3+json',
+          'User-Agent': 'git-history-timeline'
+        }
+      });
+    } catch (err) {
+      // Network error
+      if (transientRetries < TRANSIENT_RETRIES) {
+        transientRetries++;
+        attempt--;
+        console.log(`   Network error, retrying in ${transientRetries * 2}s...`);
+        await sleep(transientRetries * 2000);
+        continue;
       }
-    });
+      throw err;
+    }
+
+    if (response.status >= 500) {
+      const body = await response.text();
+      if (transientRetries < TRANSIENT_RETRIES) {
+        transientRetries++;
+        attempt--;
+        console.log(`   Server error ${response.status}, retrying in ${transientRetries * 2}s...`);
+        await sleep(transientRetries * 2000);
+        continue;
+      }
+      throw apiError(response.status, body);
+    }
 
     // Handle rate limiting
     if (response.status === 403 || response.status === 429) {
+      const body = await response.text();
       const resetTime = response.headers.get('x-ratelimit-reset');
       const remaining = response.headers.get('x-ratelimit-remaining');
-      
+      const retryAfter = parseInt(response.headers.get('retry-after'));
+      const rateLimited = response.status === 429 || remaining === '0' ||
+        retryAfter > 0 || /rate limit/i.test(body);
+
+      if (!rateLimited) {
+        throw apiError(response.status, body);
+      }
+
+      if (attempt === retries) {
+        throw apiError(response.status, body, true);
+      }
+
       if (remaining === '0' && resetTime) {
         const waitMs = (parseInt(resetTime) * 1000) - Date.now() + 1000;
         const waitMins = Math.ceil(waitMs / 60000);
@@ -83,17 +93,16 @@ async function githubFetch(endpoint, token, retries = 3) {
         await sleep(waitMs);
         continue;
       }
-      
-      // Secondary rate limit - exponential backoff
-      const backoff = Math.pow(2, attempt) * 1000;
-      console.log(`   Rate limited, retrying in ${backoff/1000}s...`);
+
+      // Secondary rate limit - honor Retry-After, else exponential backoff
+      const backoff = retryAfter > 0 ? retryAfter * 1000 : Math.min(Math.pow(2, attempt) * 2000, 60000);
+      console.log(`   Rate limited, retrying in ${backoff / 1000}s...`);
       await sleep(backoff);
       continue;
     }
 
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`GitHub API error (${response.status}): ${error}`);
+      throw apiError(response.status, await response.text());
     }
 
     return response;
@@ -103,52 +112,26 @@ async function githubFetch(endpoint, token, retries = 3) {
 }
 
 /**
- * Fetch all pages of a paginated endpoint
- */
-async function fetchAllPages(endpoint, token) {
-  const items = [];
-  let url = `${API_BASE}${endpoint}`;
-  
-  while (url) {
-    const response = await githubFetch(url, token);
-    const data = await response.json();
-    items.push(...data);
-    
-    // Check for next page
-    const link = response.headers.get('link');
-    url = null;
-    if (link) {
-      const match = link.match(/<([^>]+)>;\s*rel="next"/);
-      if (match) {
-        url = match[1];
-      }
-    }
-  }
-  
-  return items;
-}
-
-/**
  * Process items in parallel with concurrency limit
  */
 async function processInParallel(items, fn, concurrency = MAX_CONCURRENT) {
   const results = [];
   const executing = new Set();
-  
+
   for (const item of items) {
     const promise = fn(item).then(result => {
       executing.delete(promise);
       return result;
     });
-    
+
     executing.add(promise);
     results.push(promise);
-    
+
     if (executing.size >= concurrency) {
       await Promise.race(executing);
     }
   }
-  
+
   return Promise.all(results);
 }
 
@@ -156,271 +139,272 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+let lastSearchAt = 0;
+
 /**
- * Search for commits by author across all public repositories
- * This catches contributions to repos you don't own/have access to
+ * Run one search request, spaced to respect the search rate limit.
+ * Throws on any error or incomplete result.
  */
-async function searchCommitsByAuthor(author, token, commitMap, repoSet) {
-  console.log('\n🔍 Searching for contributions to other repositories...');
-  // Emails are not always linked to a GitHub account, so search them by email
-  const qualifier = author.includes('@') ? 'author-email' : 'author';
-  
-  let page = 1;
-  let totalFound = 0;
-  let newCommits = 0;
-  
-  // Search API returns max 1000 results, paginated at 100/page
-  while (page <= 10) {
-    try {
-      // Rate limit: 30 requests/minute for search API
-      if (page > 1) {
-        await sleep(SEARCH_DELAY_MS);
-      }
-      
-      const response = await githubFetch(
-        `/search/commits?q=${qualifier}:${encodeURIComponent(author)}&sort=author-date&order=desc&per_page=100&page=${page}`,
-        token
-      );
-      
-      const data = await response.json();
-      
-      if (!data.items || data.items.length === 0) {
-        break;
-      }
-      
-      totalFound = data.total_count;
-      
-      for (const item of data.items) {
-        if (!commitMap.has(item.sha)) {
-          commitMap.set(item.sha, {
-            sha: item.sha,
-            message: item.commit.message.split('\n')[0],
-            date: item.commit.author.date,
-            repo: item.repository.full_name,
-            private: item.repository.private,
-            branch: 'unknown', // Search API doesn't include branch
-            url: item.html_url
-          });
-          repoSet.add(item.repository.full_name);
-          newCommits++;
-        }
-      }
-      
-      process.stdout.write(`\r   Searched ${page * 100} of ${Math.min(totalFound, 1000)} commits...`);
-      
-      // Check if we've got all results
-      if (data.items.length < 100 || page * 100 >= totalFound) {
-        break;
-      }
-      
-      page++;
-    } catch (err) {
-      if (err.message.includes('422')) {
-        // Search results exceeded - this is fine, we got what we could
-        break;
-      }
-      console.log(`\n   ⚠️  Search error: ${err.message}`);
-      break;
-    }
+async function searchRequest(kind, query, page, token) {
+  // A fixed ascending order keeps pages stable between requests
+  const sort = kind === 'issues' ? 'created' : 'author-date';
+  const wait = lastSearchAt + SEARCH_DELAY_MS - Date.now();
+  if (wait > 0) await sleep(wait);
+  lastSearchAt = Date.now();
+
+  const response = await githubFetch(
+    `/search/${kind}?q=${encodeURIComponent(query)}&sort=${sort}&order=asc&per_page=${PER_PAGE}&page=${page}`,
+    token
+  );
+  const data = await response.json();
+  if (data.incomplete_results) {
+    throw new Error(`Search returned incomplete results for: ${query}`);
   }
-  
-  process.stdout.write('\r' + ' '.repeat(60) + '\r');
-  console.log(`✓ Found ${newCommits} additional commits from ${totalFound} total public contributions`);
-  
-  return newCommits;
+  if (!Array.isArray(data.items) || typeof data.total_count !== 'number') {
+    throw new Error(`Unexpected search response for: ${query}`);
+  }
+  return data;
+}
+
+/** Format a time for a search date range, in UTC */
+function searchTime(ms) {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
 /**
- * Fetch all commits for a user across all repos and branches
- * 
- * Strategy:
- * 1. Fetch repos you have access to (owned, member, collaborator)
- * 2. For each repo, fetch commits from ALL branches
- * 3. Use Search API to find contributions to repos you don't have access to
- * 
- * Uses incremental caching - only fetches repos that have been updated since last run.
- * 
- * @param {string} token - GitHub API token
- * @param {string|null} targetUser - Username to fetch for (null = authenticated user)
- * @param {string} repoFilter - Filter: 'all', 'owned', 'forks', 'contributions'
- * @param {boolean} forceRefresh - If true, ignore cache and fetch everything
- * @param {object} options
- * @param {string|null} options.org - Organization whose repositories to scan instead of the token user's
- * @param {string[]} options.authors - GitHub logins or commit emails to count (default: [username])
+ * Collect every search result for `base` with `field` in [fromMs, toMs).
+ * A slice over the search cap is bisected.
  */
-export async function fetchAllCommits(token, targetUser = null, repoFilter = 'all', forceRefresh = false, { org = null, authors = [] } = {}) {
-  let username = org || targetUser;
-  if (!username) {
-    const userResponse = await githubFetch('/user', token);
-    username = (await userResponse.json()).login;
-  }
-  const authorList = authors.length > 0 ? authors : [username];
-  
-  const filterLabels = {
-    all: 'all repositories',
-    owned: 'owned repositories (no forks)',
-    forks: 'forked repositories only',
-    contributions: 'external contributions only'
-  };
-  
-  console.log(`👤 Fetching commits for @${username}`);
-  if (authors.length > 0) {
-    console.log(`✍️  Authors: ${authorList.length}`);
-  }
-  console.log(`📋 Filter: ${filterLabels[repoFilter]}`);
-  
-  // Load existing cache; a cache built for other authors or another owner is useless
-  const cacheKey = JSON.stringify({ username, authors: authorList });
-  let cache = forceRefresh ? null : loadRepoCache();
-  if (!cache || cache.key !== cacheKey) {
-    cache = { key: cacheKey, repos: {}, commits: [], lastSearchDate: null };
-  }
-  
-  // Collect all commits (deduplicated by SHA)
-  const commitMap = new Map();
-  const repoSet = new Set();
-  
-  // Pre-populate with cached commits
-  if (!forceRefresh && cache.commits.length > 0) {
-    console.log(`📦 Loaded ${cache.commits.length} cached commits`);
-    for (const commit of cache.commits) {
-      commitMap.set(commit.sha, commit);
-      repoSet.add(commit.repo);
+async function searchSlice(kind, base, field, fromMs, toMs, token, out) {
+  const range = `${field}:${searchTime(fromMs)}..${searchTime(toMs - 1000)}`;
+  const query = `${base} ${range}`;
+  const first = await searchRequest(kind, query, 1, token);
+
+  if (first.total_count > SEARCH_CAP) {
+    const mid = Math.floor((fromMs + toMs) / 2000) * 1000;
+    if (mid <= fromMs || mid >= toMs) {
+      throw new Error(`Cannot split search slice below the result cap: ${query}`);
     }
+    await searchSlice(kind, base, field, fromMs, mid, token, out);
+    await searchSlice(kind, base, field, mid, toMs, token, out);
+    return;
   }
-  
-  // === PHASE 1: Repos you have access to (skip if contributions-only) ===
-  if (repoFilter !== 'contributions') {
-    console.log('\n📚 Phase 1: Loading your repositories...');
-    const reposEndpoint = org
-      ? `/orgs/${encodeURIComponent(org)}/repos?per_page=100&type=all&sort=updated`
-      : '/user/repos?per_page=100&type=all&sort=updated';
-    const allRepos = await fetchAllPages(reposEndpoint, token);
-    
-    // Filter repos based on user preference
-    let repos = allRepos;
-    if (repoFilter === 'owned') {
-      repos = allRepos.filter(repo => !repo.fork && repo.owner.login === username);
-    } else if (repoFilter === 'forks') {
-      repos = allRepos.filter(repo => repo.fork);
+
+  const items = new Map();
+  const add = list => list.forEach(item => items.set(item.html_url, item));
+  add(first.items);
+  const pages = Math.ceil(first.total_count / PER_PAGE);
+  for (let page = 2; page <= pages; page++) {
+    const data = await searchRequest(kind, query, page, token);
+    add(data.items);
+  }
+  if (items.size !== first.total_count) {
+    throw new Error(`Search returned ${items.size} unique of ${first.total_count} results for: ${query}`);
+  }
+  out.push(...items.values());
+}
+
+/** Start of the UTC month that contains `ms` */
+function monthStart(ms) {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+}
+
+function nextMonth(ms) {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+}
+
+/**
+ * Search all results for `base`, sliced by month from `startMs` to now.
+ */
+async function searchByMonth(kind, base, field, startMs, token) {
+  const items = [];
+  const end = Date.now() + 60 * 1000;
+  for (let from = monthStart(startMs); from < end; from = nextMonth(from)) {
+    await searchSlice(kind, base, field, from, Math.min(nextMonth(from), end), token, items);
+  }
+  return items;
+}
+
+/**
+ * Find the earliest date a search can match: the first result in ascending order.
+ * Returns null when the search matches nothing.
+ */
+async function earliestMatch(kind, base, sort, dateOf, token) {
+  const wait = lastSearchAt + SEARCH_DELAY_MS - Date.now();
+  if (wait > 0) await sleep(wait);
+  lastSearchAt = Date.now();
+
+  const response = await githubFetch(
+    `/search/${kind}?q=${encodeURIComponent(base)}&sort=${sort}&order=asc&per_page=1`,
+    token
+  );
+  const data = await response.json();
+  if (data.incomplete_results) {
+    throw new Error(`Search returned incomplete results for: ${base}`);
+  }
+  if (!Array.isArray(data.items)) {
+    throw new Error(`Unexpected search response for: ${base}`);
+  }
+  return data.items.length > 0 ? Date.parse(dateOf(data.items[0])) : null;
+}
+
+/** "https://api.github.com/repos/owner/name" -> "owner/name" */
+function repoFromApiUrl(url) {
+  return url.replace(`${API_BASE}/repos/`, '');
+}
+
+/**
+ * Merged public pull requests by each author
+ */
+async function searchPullRequests(prAuthors, token, contributions) {
+  for (const author of prAuthors) {
+    const base = `is:pr is:merged is:public author:${author}`;
+    // A pull request is merged after it is created, so the first created one bounds the range
+    const start = await earliestMatch('issues', base, 'created', item => item.created_at, token);
+    if (start === null) {
+      console.log(`   ${author}: 0 merged pull requests`);
+      continue;
     }
-    
-    // Determine which repos need updating (based on pushed_at timestamp)
-    const reposToUpdate = [];
-    const cachedRepoCount = Object.keys(cache.repos).length;
-    
-    for (const repo of repos) {
-      const cachedRepo = cache.repos[repo.full_name];
-      const needsUpdate = !cachedRepo || 
-                          cachedRepo.pushed_at !== repo.pushed_at ||
-                          forceRefresh;
-      
-      if (needsUpdate) {
-        reposToUpdate.push(repo);
-      }
-    }
-    
-    const skippedCount = repos.length - reposToUpdate.length;
-    if (!HIDE_REPO_COUNTS) {
-      console.log(`   Found ${repos.length} repositories (${skippedCount} cached, ${reposToUpdate.length} to update)`);
-    }
-  
-    let processedRepos = 0;
-    let newCommitsInPhase1 = 0;
-    
-    // Process only repos that need updating
-    if (reposToUpdate.length > 0) {
-      await processInParallel(reposToUpdate, async (repo) => {
-        processedRepos++;
-        const progress = HIDE_REPO_COUNTS ? '' : `[${processedRepos}/${reposToUpdate.length}]`;
-        
-        try {
-          // Get all branches
-          const branches = await fetchAllPages(`/repos/${repo.full_name}/branches?per_page=100`, token);
-          
-          // Fetch commits from each branch, for each author
-          for (const branch of branches) {
-            for (const author of authorList) {
-              try {
-                const commits = await fetchAllPages(
-                  `/repos/${repo.full_name}/commits?sha=${encodeURIComponent(branch.name)}&per_page=${COMMITS_PER_PAGE}&author=${encodeURIComponent(author)}`,
-                  token
-                );
-              
-                for (const commit of commits) {
-                  if (!commitMap.has(commit.sha)) {
-                    commitMap.set(commit.sha, {
-                      sha: commit.sha,
-                      message: commit.commit.message.split('\n')[0], // First line only
-                      date: commit.commit.author.date,
-                      repo: repo.full_name,
-                      private: repo.private,
-                      branch: branch.name,
-                      url: commit.html_url
-                    });
-                    repoSet.add(repo.full_name);
-                    newCommitsInPhase1++;
-                  }
-                }
-              } catch (err) {
-                // Skip branches we can't access
-                if (!err.message.includes('409') && !err.message.includes('404')) {
-                  const displayName = process.env.CI ? '[repository/branch]' : `${repo.name}/${branch.name}`;
-                  console.log(`   ⚠️  Skipping ${displayName}: ${err.message}`);
-                }
-              }
-            }
-          }
-          
-          // Mark repo as cached with current pushed_at
-          cache.repos[repo.full_name] = {
-            pushed_at: repo.pushed_at,
-            updated_at: new Date().toISOString()
-          };
-          
-          // Show progress (hide repo names in CI for security)
-          const displayName = process.env.CI ? '[repository]' : repo.name;
-          process.stdout.write(`\r${progress} Processing: ${displayName.padEnd(40)}`);
-        } catch (err) {
-          // Skip repos we can't access
-          if (!err.message.includes('403') && !err.message.includes('404')) {
-            const displayName = process.env.CI ? '[repository]' : repo.name;
-            console.log(`\n   ⚠️  Skipping ${displayName}: ${err.message}`);
-          }
-        }
+    const items = await searchByMonth('issues', base, 'merged', start, token);
+    let added = 0;
+    for (const item of items) {
+      const mergedAt = item.pull_request && item.pull_request.merged_at;
+      if (!mergedAt) continue;
+      const key = `pr:${item.html_url}`;
+      if (contributions.has(key)) continue;
+      contributions.set(key, {
+        key,
+        type: 'pr',
+        date: mergedAt,
+        repo: repoFromApiUrl(item.repository_url),
+        url: item.html_url
       });
-      
-      // Clear progress line
-      process.stdout.write('\r' + ' '.repeat(80) + '\r');
-      if (!HIDE_REPO_COUNTS) {
-        console.log(`✓ Processed ${reposToUpdate.length} updated repositories`);
-      }
-      console.log(`✓ Found ${newCommitsInPhase1} new commits`);
+      added++;
     }
-    
-    console.log(`✓ Total: ${commitMap.size} unique commits${repoCountSuffix(repoSet.size)}`);
+    console.log(`   ${author}: ${added} merged pull requests`);
   }
-  
-  // === PHASE 2: Search for external contributions (skip if owned or forks only) ===
-  if (repoFilter === 'all' || repoFilter === 'contributions') {
-    console.log('\n📚 Phase 2: Finding external contributions...');
-    for (const author of authorList) {
-      await searchCommitsByAuthor(author, token, commitMap, repoSet);
+}
+
+/**
+ * Commits on public default branches by each author, before the pull request check
+ */
+async function searchCommits(commitAuthors, token) {
+  const commits = new Map();
+  for (const author of commitAuthors) {
+    // Emails are not always linked to a GitHub account, so search them by email
+    const qualifier = author.includes('@') ? 'author-email' : 'author';
+    const base = `${qualifier}:${author} is:public`;
+    const start = await earliestMatch('commits', base, 'author-date', item => item.commit.author.date, token);
+    if (start === null) {
+      console.log(`   ${author}: 0 commits`);
+      continue;
     }
+    const items = await searchByMonth('commits', base, 'author-date', start, token);
+    let added = 0;
+    for (const item of items) {
+      if (commits.has(item.sha)) continue;
+      // The bot authors squash merges of pull requests; those are counted as pull requests
+      const firstLine = item.commit.message.split('\n')[0];
+      if (item.author && item.author.type === 'Bot' && /\(#\d+\)$/.test(firstLine)) continue;
+      commits.set(item.sha, {
+        key: `commit:${item.sha}`,
+        type: 'commit',
+        sha: item.sha,
+        date: item.commit.author.date,
+        repo: item.repository.full_name,
+        url: item.html_url
+      });
+      added++;
+    }
+    console.log(`   ${author}: ${added} commits`);
   }
-  
-  // Save updated cache
-  const allCommits = Array.from(commitMap.values());
-  cache.commits = allCommits;
-  cache.lastUpdated = new Date().toISOString();
-  saveRepoCache(cache);
-  const cachedRepos = HIDE_REPO_COUNTS ? '' : `${Object.keys(cache.repos).length} repos, `;
-  console.log(`\n💾 Saved cache (${cachedRepos}${allCommits.length} commits)`);
-  
-  console.log(`\n✅ Total: ${commitMap.size} unique commits${repoCountSuffix(repoSet.size)}`);
-  
-  return {
-    username,
-    commits: allCommits
-  };
+  return commits;
+}
+
+/**
+ * Check which repositories are public. Returns "owner/name" -> canonical full_name
+ * for public repositories only. A repository is dropped on a definite answer
+ * (not private === false, 404, or a 403 that is not a rate limit); other errors throw.
+ */
+async function publicRepositories(names, token) {
+  const result = new Map();
+  await processInParallel(names, async (name) => {
+    let repo;
+    try {
+      const response = await githubFetch(`/repos/${name}`, token);
+      repo = await response.json();
+    } catch (err) {
+      // Not found or forbidden: not public. Anything else is not an answer, so fail the build.
+      if (err.status === 404 || (err.status === 403 && !err.rateLimited)) return;
+      throw err;
+    }
+    if (repo.private === false && typeof repo.full_name === 'string') {
+      result.set(name, repo.full_name);
+    }
+  });
+  return result;
+}
+
+/**
+ * True when the commit belongs to a merged pull request.
+ * Returns null when the commit no longer exists in the repository.
+ */
+async function inMergedPullRequest(repo, sha, token) {
+  try {
+    const response = await githubFetch(`/repos/${repo}/commits/${sha}/pulls?per_page=100`, token);
+    const pulls = await response.json();
+    return pulls.some(pull => pull.merged_at);
+  } catch (err) {
+    if (err.status === 404 || err.status === 422) return null;
+    throw err;
+  }
+}
+
+/**
+ * Fetch all public contributions.
+ *
+ * @param {string} token - GitHub API token
+ * @param {object} options
+ * @param {string[]} options.prAuthors - Search authors for pull requests (e.g. app/my-bot, login)
+ * @param {string[]} options.commitAuthors - GitHub logins or commit emails for direct commits
+ * @returns {Promise<object[]>} contributions: { key, type, date, repo, url, private: false }
+ */
+export async function fetchContributions(token, { prAuthors, commitAuthors }) {
+  const contributions = new Map();
+
+  console.log('\n📚 Merged pull requests...');
+  await searchPullRequests(prAuthors, token, contributions);
+
+  console.log('\n📚 Direct commits...');
+  const commits = await searchCommits(commitAuthors, token);
+
+  console.log('\n🔒 Checking repository visibility...');
+  const repoNames = new Set([...contributions.values(), ...commits.values()].map(c => c.repo));
+  const publicRepos = await publicRepositories([...repoNames], token);
+  console.log(`   ${publicRepos.size} of ${repoNames.size} repositories are public`);
+
+  console.log('\n🔗 Excluding commits that belong to pull requests...');
+  const candidates = [...commits.values()].filter(c => publicRepos.has(c.repo));
+  let direct = 0;
+  await processInParallel(candidates, async (commit) => {
+    const merged = await inMergedPullRequest(commit.repo, commit.sha, token);
+    if (merged === false) {
+      contributions.set(commit.key, commit);
+      direct++;
+    }
+  });
+  console.log(`   ${direct} of ${candidates.length} commits are direct`);
+
+  const result = [];
+  for (const c of contributions.values()) {
+    const fullName = publicRepos.get(c.repo);
+    if (!fullName) continue;
+    result.push({ key: c.key, type: c.type, date: c.date, repo: fullName, url: c.url, private: false });
+  }
+  result.sort((a, b) => a.date.localeCompare(b.date));
+
+  console.log(`\n✅ Total: ${result.length} contributions in ${new Set(result.map(c => c.repo)).size} public repositories`);
+  return result;
 }

@@ -18,7 +18,6 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: github-pages
     permissions:
       contents: read
     
@@ -47,11 +46,14 @@ jobs:
 
       - name: Generate timeline
         env:
-          # Use the secret token you'll add for fetching git history
-          GITHUB_TOKEN: ${{ secrets.GH_TIMELINE_TOKEN }}
+          # The built-in token reads public data only
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          # Run the generator (creates both index.html and index-embed.html)
-          node src/index.js --org VasilyAssistant --authors 'vasilyassistant[bot],Vasily-agent,git@heyvasily.com'
+          # Creates index.html, index-embed.html and widget-data.json
+          node src/index.js --user VasilyAssistant --pr-authors 'app/vasilyassistant,Vasily-agent' --authors 'vasilyassistant[bot],Vasily-agent,git@heyvasily.com'
+
+      - name: Build widget
+        run: npm run widget --silent
       
       - name: Upload artifact
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3

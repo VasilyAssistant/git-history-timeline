@@ -1,40 +1,48 @@
 /**
  * Git History Timeline
- * 
- * Fetches all commits from all repositories and branches for a GitHub user,
- * then generates a beautiful contribution timeline.
+ *
+ * Fetches public contributions (merged pull requests and direct commits) for
+ * GitHub authors, then generates a contribution timeline.
  */
 
 import dotenv from 'dotenv';
 
 // Load .env file, overriding any existing environment variables
 dotenv.config({ override: true });
-import { fetchAllCommits } from './fetch.js';
+import { fetchContributions } from './fetch.js';
 import { aggregateCommits } from './aggregate.js';
 import { renderTimeline, renderTimelineEmbed } from './render.js';
+import { buildWidgetData } from './extract-widget-data.js';
 import { writeFileSync, mkdirSync, existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const CACHE_FILE = join(__dirname, '..', '.cache', 'commits.json');
+const CACHE_FILE = join(__dirname, '..', '.cache', 'contributions.json');
 const OUTPUT_FILE = join(__dirname, '..', 'dist', 'index.html');
 const OUTPUT_EMBED_FILE = join(__dirname, '..', 'dist', 'index-embed.html');
+const WIDGET_DATA_FILE = join(__dirname, '..', 'dist', 'widget-data.json');
 
 // Parse command line arguments
 const args = process.argv.slice(2);
 const useCache = args.includes('--cached');
-const forceRefresh = args.includes('--refresh');
+
+function listArg(name) {
+  const index = args.indexOf(name);
+  return index !== -1
+    ? (args[index + 1] || '').split(',').map(a => a.trim()).filter(Boolean)
+    : [];
+}
+
 const userIndex = args.indexOf('--user');
 const targetUser = userIndex !== -1 ? args[userIndex + 1] : null;
-const reposIndex = args.indexOf('--repos');
-const repoFilter = reposIndex !== -1 ? args[reposIndex + 1] : 'all'; // all, owned, forks, contributions
-const orgIndex = args.indexOf('--org');
-const targetOrg = orgIndex !== -1 ? args[orgIndex + 1] : null;
-const authorsIndex = args.indexOf('--authors');
-const authors = authorsIndex !== -1
-  ? (args[authorsIndex + 1] || '').split(',').map(a => a.trim()).filter(Boolean)
-  : [];
+const prAuthorsArg = listArg('--pr-authors');
+const commitAuthorsArg = listArg('--authors');
+
+/** Keep only entries verified as public */
+function publicOnly(contributions) {
+  return (contributions || []).filter(c => c && c.private === false && typeof c.repo === 'string');
+}
 
 async function main() {
   // Validate token
@@ -43,92 +51,81 @@ async function main() {
     console.error('\x1b[31mError: GITHUB_TOKEN not configured\x1b[0m');
     console.error('\nAdd your GitHub token to .env:');
     console.error('  GITHUB_TOKEN=ghp_your_actual_token_here');
-    console.error('\nGenerate a token at:');
-    console.error('  https://github.com/settings/tokens/new');
-    console.error('  (Select "repo" and "read:user" scopes)');
     process.exit(1);
   }
 
-  if (targetOrg && authors.length === 0) {
-    console.error('\x1b[31mError: --org requires --authors <login-or-email,...>\x1b[0m');
-    process.exit(1);
+  let username = targetUser;
+  if (!username && !useCache) {
+    const response = await fetch('https://api.github.com/user', {
+      headers: { 'Authorization': `Bearer ${token}`, 'User-Agent': 'git-history-timeline' }
+    });
+    if (!response.ok) {
+      throw new Error(`Cannot read the token user (${response.status}); pass --user <login>`);
+    }
+    username = (await response.json()).login;
   }
+  const prAuthors = prAuthorsArg.length > 0 ? prAuthorsArg : [username];
+  const commitAuthors = commitAuthorsArg.length > 0 ? commitAuthorsArg : [username];
+  const cacheKey = JSON.stringify({ version: 'public-contributions-v1', username, prAuthors, commitAuthors });
 
-  let commits;
-  let username;
+  let contributions;
 
-  // Check cache
   if (useCache && existsSync(CACHE_FILE)) {
     console.log('📦 Loading from cache...');
     const cached = JSON.parse(readFileSync(CACHE_FILE, 'utf-8'));
-    commits = cached.commits;
-    username = cached.username;
-    console.log(`   Found ${commits.length} cached commits for @${username}`);
-  } else {
-    // Fetch fresh data
-    console.log('🔍 Fetching commit history from GitHub...\n');
-    
-    const result = await fetchAllCommits(token, targetUser, repoFilter, forceRefresh, { org: targetOrg, authors });
-    commits = result.commits;
-    username = result.username;
-
-    // Save to cache
-    const cacheDir = dirname(CACHE_FILE);
-    if (!existsSync(cacheDir)) {
-      mkdirSync(cacheDir, { recursive: true });
+    if (targetUser && cached.key !== cacheKey) {
+      throw new Error('Cache was built for other authors; run without --cached');
     }
-    writeFileSync(CACHE_FILE, JSON.stringify({ commits, username }, null, 2));
-    console.log('\n💾 Cached commit data for faster reruns');
+    contributions = publicOnly(cached.contributions);
+    username = cached.username;
+    console.log(`   Found ${contributions.length} cached contributions for @${username}`);
+  } else {
+    console.log(`👤 Fetching public contributions for @${username}`);
+    console.log(`   Pull request authors: ${prAuthors.join(', ')}`);
+    console.log(`   Commit authors: ${commitAuthors.join(', ')}`);
+
+    contributions = publicOnly(await fetchContributions(token, { prAuthors, commitAuthors }));
+
+    mkdirSync(dirname(CACHE_FILE), { recursive: true });
+    writeFileSync(CACHE_FILE, JSON.stringify({ key: cacheKey, username, contributions }, null, 2));
+    console.log('\n💾 Cached contribution data for faster reruns');
   }
 
-  if (commits.length === 0) {
-    console.log('\n⚠️  No commits found');
-    console.log('   This could mean:');
-    console.log('   - The account has no commits');
-    console.log('   - The token lacks necessary permissions');
-    console.log('   - Rate limits were exceeded');
+  if (contributions.length === 0) {
+    console.log('\n⚠️  No contributions found');
   }
 
   // Aggregate by date
-  console.log('\n📊 Aggregating commits by date...');
-  const aggregated = aggregateCommits(commits);
-  
-  // Count total
-  const totalCommits = commits.length;
-  const totalYears = Object.keys(aggregated.byYear).length;
-  console.log(`   ${totalCommits.toLocaleString()} commits across ${totalYears} years`);
+  console.log('\n📊 Aggregating contributions by date...');
+  const aggregated = aggregateCommits(contributions);
+  const total = aggregated.total;
+  console.log(`   ${total.toLocaleString()} contributions in ${aggregated.repoCount} public repositories`);
 
   // Render HTML
   console.log('\n🎨 Generating timeline...');
   const renderData = {
     username,
     commits: aggregated,
-    totalCommits,
+    totalCommits: total,
     repoCount: aggregated.repoCount
   };
-  
+
   const html = renderTimeline(renderData);
   const htmlEmbed = renderTimelineEmbed(renderData);
+  const widgetData = buildWidgetData(username, aggregated);
 
-  // Write output
-  const outputDir = dirname(OUTPUT_FILE);
-  if (!existsSync(outputDir)) {
-    mkdirSync(outputDir, { recursive: true });
-  }
+  // Write output only after everything succeeded
+  mkdirSync(dirname(OUTPUT_FILE), { recursive: true });
   writeFileSync(OUTPUT_FILE, html);
   writeFileSync(OUTPUT_EMBED_FILE, htmlEmbed);
-  
+  writeFileSync(WIDGET_DATA_FILE, JSON.stringify(widgetData, null, 2));
+
   console.log(`\n✅ Generated: dist/index.html`);
   console.log(`✅ Generated: dist/index-embed.html (embeddable version)`);
-  
-  // Note: Widget is built separately via run.sh or npm run widget
+  console.log(`✅ Generated: dist/widget-data.json (input for npm run widget)`);
 }
 
 main().catch(err => {
   console.error('\x1b[31mError:\x1b[0m', err.message);
-  if (err.message.includes('Bad credentials')) {
-    console.error('\nYour token may have expired. Generate a new one at:');
-    console.error('  https://github.com/settings/tokens/new');
-  }
   process.exit(1);
 });

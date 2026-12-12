@@ -1,13 +1,13 @@
 {
   "name": "git-history-timeline",
   "version": "1.0.0",
-  "description": "Visualize your complete GitHub contribution history across all repositories and branches",
+  "description": "Visualize public GitHub contributions: merged pull requests and direct commits",
   "main": "src/index.js",
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
     "generate": "node src/index.js",
-    "widget": "node src/extract-widget-data.js && node src/build-widget.js"
+    "widget": "node src/build-widget.js"
   },
   "keywords": [
     "github",

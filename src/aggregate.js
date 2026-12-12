@@ -1,65 +1,60 @@
 /**
  * Commit Aggregation
  * 
- * Processes raw commit data into structured format for visualization.
+ * Processes contribution data into structured format for visualization.
  */
 
 /**
- * Aggregate commits by date and year
+ * Aggregate contributions by date and year.
+ * Only items verified as public are counted; nothing else reaches the page.
  */
-export function aggregateCommits(commits) {
+export function aggregateCommits(contributions) {
   const byDate = {};      // "2025-01-13" -> count
   const byYear = {};      // "2025" -> { "2025-01-13" -> count, ... }
-  const publicRepoCounts = {};     // "owner/name" -> count
-  let privateCommits = 0;
-  
-  for (const commit of commits) {
+  const repoCounts = {};  // "owner/name" -> count
+  let total = 0;
+  let firstDate = null;
+
+  for (const item of contributions) {
+    if (item.private !== false) continue;
+
     // Parse date in UTC
-    const date = new Date(commit.date);
-    const dateKey = date.toISOString().split('T')[0]; // "2025-01-13"
+    const dateKey = new Date(item.date).toISOString().split('T')[0]; // "2025-01-13"
     const year = dateKey.substring(0, 4);
-    
-    // Count by date
+
     byDate[dateKey] = (byDate[dateKey] || 0) + 1;
-    
-    // Organize by year
     if (!byYear[year]) {
       byYear[year] = {};
     }
     byYear[year][dateKey] = (byYear[year][dateKey] || 0) + 1;
-    
-    // Track repos; private ones are neither named nor counted
-    if (commit.private === false) {
-      publicRepoCounts[commit.repo] = (publicRepoCounts[commit.repo] || 0) + 1;
-    } else {
-      privateCommits++;
-    }
+    repoCounts[item.repo] = (repoCounts[item.repo] || 0) + 1;
+    total++;
+    if (firstDate === null || dateKey < firstDate) firstDate = dateKey;
   }
-  
-  const repos = Object.entries(publicRepoCounts)
-    .map(([name, count]) => ({ name, count, private: false }));
-  if (privateCommits > 0) {
-    repos.push({ name: 'Private repositories', count: privateCommits, private: true });
-  }
-  repos.sort((a, b) => b.count - a.count);
-  
-  // Calculate year totals and per-year max daily commits
+
+  const repos = Object.entries(repoCounts)
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+  // Calculate year totals and per-year max daily counts
   const yearTotals = {};
   const yearMaxDaily = {};
-  
+
   for (const year of Object.keys(byYear)) {
     const yearDailyCounts = Object.values(byYear[year]);
     yearTotals[year] = yearDailyCounts.reduce((a, b) => a + b, 0);
     yearMaxDaily[year] = Math.max(...yearDailyCounts, 0);
   }
-  
+
   return {
     byDate,
     byYear,
     yearTotals,
     yearMaxDaily,  // Per-year max for proper color scaling
-    repoCount: Object.keys(publicRepoCounts).length, // public only, so the private count cannot be inferred
-    repos,         // Per-repository totals, all private repos merged into one row
+    total,         // Equals the sum of the repository rows
+    firstDate,     // Earliest contribution day, or null
+    repoCount: repos.length,
+    repos,         // Per-repository totals
     years: Object.keys(byYear).sort((a, b) => b - a) // Descending
   };
 }
