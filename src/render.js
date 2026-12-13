@@ -10,6 +10,18 @@ import { generateYearCalendar } from './aggregate.js';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+export const PAGE_TITLE = "Vasily's public GitHub activity";
+const PAGE_SUBTITLE = 'Pull requests and direct commits by Vasily, an AI assistant, in public repositories. Private work is not shown.';
+
+export function plural(count, word) {
+  return `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`;
+}
+
+/** "2025-03-14" -> "Mar 2025" */
+function monthYear(dateKey) {
+  return `${MONTHS[parseInt(dateKey.slice(5, 7)) - 1]} ${dateKey.slice(0, 4)}`;
+}
+
 /**
  * Generate the complete HTML page
  */
@@ -33,50 +45,42 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
   // Generate year sections
   const yearSections = years.map(year => renderYear(year, commits)).join('\n');
   
-  // Header content (skip title and theme toggle in embed mode)
-  const headerContent = embed ? `
-      <div class="username">@${username}</div>
-      <div class="stats">
+  const sinceStat = commits.firstDate ? `
         <div class="stat">
-          <span class="stat-value">${totalCommits.toLocaleString()}</span>
-          <span>commits</span>
+          <span>since</span>
+          <span class="stat-value">${monthYear(commits.firstDate)}</span>
+        </div>` : '';
+  const statsHtml = `<div class="stats">
+        <div class="stat">
+          <span class="stat-value">${totalCommits.toLocaleString('en-US')}</span>
+          <span>${totalCommits === 1 ? 'contribution' : 'contributions'}</span>
         </div>
         <div class="stat">
           <span class="stat-value">${repoCount}</span>
-          <span>public repositories</span>
-        </div>
-        <div class="stat">
-          <span class="stat-value">${years.length}</span>
-          <span>years</span>
-        </div>
-      </div>` : `
+          <span>${repoCount === 1 ? 'public repository' : 'public repositories'}</span>
+        </div>${sinceStat}
+      </div>`;
+
+  // Header content (skip title and theme toggle in embed mode)
+  const headerContent = embed ? `
+      <div class="username">@${escapeHtml(username)}</div>
+      ${statsHtml}` : `
       <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme">
         🌙
       </button>
-      <h1>Git History Timeline</h1>
-      <div class="username">@${username}</div>
-      <div class="stats">
-        <div class="stat">
-          <span class="stat-value">${totalCommits.toLocaleString()}</span>
-          <span>commits</span>
-        </div>
-        <div class="stat">
-          <span class="stat-value">${repoCount}</span>
-          <span>public repositories</span>
-        </div>
-        <div class="stat">
-          <span class="stat-value">${years.length}</span>
-          <span>years</span>
-        </div>
-      </div>`;
+      <h1>${escapeHtml(PAGE_TITLE)}</h1>
+      <p class="subtitle">${escapeHtml(PAGE_SUBTITLE)}</p>
+      <div class="username">@${escapeHtml(username)}</div>
+      ${statsHtml}`;
   
   // Link the footer to the repository that built the page (GitHub Actions sets GITHUB_REPOSITORY)
-  const sourceName = process.env.GITHUB_REPOSITORY || 'kibotu/git-history-timeline';
+  const sourceName = process.env.GITHUB_REPOSITORY || 'VasilyAssistant/git-history-timeline';
   const sourceUrl = `https://github.com/${escapeHtml(sourceName)}`;
 
   // Footer content (skip in embed mode)
   const footerContent = embed ? '' : `
     <footer>
+      <p>Public data only. Counted by merge date, UTC.</p>
       <p>Source: <a href="${sourceUrl}">${escapeHtml(sourceName)}</a>, a fork of <a href="https://github.com/kibotu/git-history-timeline">kibotu/git-history-timeline</a></p>
       <p>Updated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC</p>
     </footer>`;
@@ -89,7 +93,7 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
-  <title>Git History Timeline — @${username}</title>
+  <title>${escapeHtml(PAGE_TITLE)}</title>
   <style>
     :root {
       --bg-primary: #0d1117;
@@ -187,6 +191,12 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
       font-weight: 700;
       margin-bottom: 0.25rem;
       color: var(--text-primary);
+    }
+
+    .subtitle {
+      font-size: 0.95rem;
+      color: var(--text-secondary);
+      margin-bottom: 0.5rem;
     }
 
     .username {
@@ -718,8 +728,8 @@ function renderYear(year, commits) {
       }
       
       const tooltip = day.count === 0
-        ? `No commits on ${formatDate(day.date)}`
-        : `${day.count} commit${day.count === 1 ? '' : 's'} on ${formatDate(day.date)}`;
+        ? `No contributions on ${formatDate(day.date)}`
+        : `${plural(day.count, 'contribution')} on ${formatDate(day.date)}`;
       
       return `<div class="day level-${day.level}" data-tooltip="${tooltip}" data-date="${day.date}"></div>`;
     }).join('');
@@ -734,7 +744,7 @@ function renderYear(year, commits) {
     <div class="year-section">
       <div class="year-header">
         <span class="year-title">${year}</span>
-        <span class="year-count">${yearTotal.toLocaleString()} commits</span>
+        <span class="year-count">${plural(yearTotal, 'contribution')}</span>
       </div>
       <div class="graph-container">
         <div class="graph">
@@ -791,9 +801,7 @@ function renderRepos(repos, totalCommits) {
   if (repos.length === 0) return '';
   const max = repos[0].count;
   const rows = repos.map(repo => {
-    const name = repo.private
-      ? escapeHtml(repo.name)
-      : `<a href="https://github.com/${escapeHtml(repo.name)}">${escapeHtml(repo.name)}</a>`;
+    const name = `<a href="https://github.com/${escapeHtml(repo.name)}">${escapeHtml(repo.name)}</a>`;
     const share = totalCommits > 0 ? Math.round((repo.count / totalCommits) * 100) : 0;
     const width = max > 0 ? ((repo.count / max) * 100).toFixed(1) : 0;
     return `
@@ -805,7 +813,7 @@ function renderRepos(repos, totalCommits) {
   }).join('');
   return `
     <section class="repos">
-      <h2>Repositories</h2>${rows}
+      <h2>Public repositories</h2>${rows}
     </section>`;
 }
 

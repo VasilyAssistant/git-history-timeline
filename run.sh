@@ -5,21 +5,15 @@
 # 
 # Usage: ./run.sh [options]
 #
-# Options:
-#   --user <username>  Specify GitHub username (default: authenticated user)
-#   --org <org>        Scan an organization's repositories (needs --authors)
-#   --authors <list>   Comma-separated GitHub logins or commit emails to count
-#   --no-open          Don't open browser after generation
-#   --cached           Use cached data, skip all API calls
-#   --refresh          Force refresh, ignore incremental cache
-#   --repos <type>     Filter repositories: all, owned, forks, contributions (default: all)
-#   --help             Show this help message
+# Counts public contributions: merged pull requests and direct commits.
 #
-# Repository Types:
-#   all           - All repositories and external contributions (default)
-#   owned         - Only repositories you own (not forks)
-#   forks         - Only forked repositories
-#   contributions - Only external contributions (PRs to other repos)
+# Options:
+#   --user <username>     Specify GitHub username (default: authenticated user)
+#   --pr-authors <list>   Comma-separated pull request authors (e.g. app/my-bot,login)
+#   --authors <list>      Comma-separated GitHub logins or commit emails for direct commits
+#   --no-open             Don't open browser after generation
+#   --cached              Use cached data, skip all API calls
+#   --help                Show this help message
 #
 
 set -e
@@ -38,11 +32,9 @@ cd "$SCRIPT_DIR"
 # Default options
 OPEN_BROWSER=true
 USE_CACHE=false
-FORCE_REFRESH=false
 TARGET_USER=""
-TARGET_ORG=""
+PR_AUTHORS=""
 AUTHORS=""
-REPO_FILTER="all"
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -51,8 +43,8 @@ while [[ $# -gt 0 ]]; do
             TARGET_USER="$2"
             shift 2
             ;;
-        --org)
-            TARGET_ORG="$2"
+        --pr-authors)
+            PR_AUTHORS="$2"
             shift 2
             ;;
         --authors)
@@ -67,21 +59,8 @@ while [[ $# -gt 0 ]]; do
             USE_CACHE=true
             shift
             ;;
-        --refresh)
-            FORCE_REFRESH=true
-            shift
-            ;;
-        --repos)
-            REPO_FILTER="$2"
-            if [[ ! "$REPO_FILTER" =~ ^(all|owned|forks|contributions)$ ]]; then
-                echo -e "${RED}Invalid --repos value: $REPO_FILTER${NC}"
-                echo "Valid options: all, owned, forks, contributions"
-                exit 1
-            fi
-            shift 2
-            ;;
         --help|-h)
-            head -20 "$0" | tail -n +2 | sed 's/^# //' | sed 's/^#//'
+            head -16 "$0" | tail -n +2 | sed 's/^# //' | sed 's/^#//'
             exit 0
             ;;
         *)
@@ -96,7 +75,7 @@ done
 echo -e "${BLUE}"
 echo "╔═══════════════════════════════════════╗"
 echo "║       Git History Timeline            ║"
-echo "║   Your complete contribution story    ║"
+echo "║     Public contributions only         ║"
 echo "╚═══════════════════════════════════════╝"
 echo -e "${NC}"
 
@@ -109,7 +88,7 @@ if [ ! -f ".env" ]; then
     echo ""
     echo "Generate a token at:"
     echo "  https://github.com/settings/tokens/new"
-    echo "  (Select 'repo' and 'read:user' scopes)"
+    echo "  (No scopes needed: only public data is read)"
     exit 1
 fi
 
@@ -122,7 +101,7 @@ if ! grep -q "GITHUB_TOKEN=" .env || grep -q "GITHUB_TOKEN=$" .env; then
     echo ""
     echo "Generate a token at:"
     echo "  https://github.com/settings/tokens/new"
-    echo "  (Select 'repo' and 'read:user' scopes)"
+    echo "  (No scopes needed: only public data is read)"
     exit 1
 fi
 
@@ -150,8 +129,8 @@ NODE_ARGS=""
 if [ -n "$TARGET_USER" ]; then
     NODE_ARGS="$NODE_ARGS --user $TARGET_USER"
 fi
-if [ -n "$TARGET_ORG" ]; then
-    NODE_ARGS="$NODE_ARGS --org $TARGET_ORG"
+if [ -n "$PR_AUTHORS" ]; then
+    NODE_ARGS="$NODE_ARGS --pr-authors $PR_AUTHORS"
 fi
 if [ -n "$AUTHORS" ]; then
     NODE_ARGS="$NODE_ARGS --authors $AUTHORS"
@@ -159,15 +138,9 @@ fi
 if [ "$USE_CACHE" = true ]; then
     NODE_ARGS="$NODE_ARGS --cached"
 fi
-if [ "$FORCE_REFRESH" = true ]; then
-    NODE_ARGS="$NODE_ARGS --refresh"
-fi
-if [ "$REPO_FILTER" != "all" ]; then
-    NODE_ARGS="$NODE_ARGS --repos $REPO_FILTER"
-fi
 
 # Run the generator
-echo -e "${GREEN}Fetching commit history...${NC}"
+echo -e "${GREEN}Fetching public contributions...${NC}"
 echo ""
 
 # Unset any existing GITHUB_TOKEN to ensure .env is used
