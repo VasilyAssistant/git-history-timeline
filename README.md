@@ -33,6 +33,7 @@ An animated widget plays the timeline one year at a time:
 Parameters: `duration` (seconds), `theme` (`dark` or `light`), `autoplay`, `speed`. The widget
 needs nothing from the host page; it posts its height to the parent as a
 `git-history-widget-resize` message for optional auto-resizing.
+Clicking the name or the grid opens the full timeline in a new tab.
 
 ## Deployment
 
