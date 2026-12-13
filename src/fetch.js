@@ -279,6 +279,7 @@ async function searchPullRequests(prAuthors, token, contributions) {
         type: 'pr',
         date: mergedAt,
         repo: repoFromApiUrl(item.repository_url),
+        title: item.title,
         url: item.html_url
       });
       added++;
@@ -314,6 +315,7 @@ async function searchCommits(commitAuthors, token) {
         sha: item.sha,
         date: item.commit.author.date,
         repo: item.repository.full_name,
+        title: firstLine,
         url: item.html_url
       });
       added++;
@@ -369,7 +371,7 @@ async function inMergedPullRequest(repo, sha, token) {
  * @param {object} options
  * @param {string[]} options.prAuthors - Search authors for pull requests (e.g. app/my-bot, login)
  * @param {string[]} options.commitAuthors - GitHub logins or commit emails for direct commits
- * @returns {Promise<object[]>} contributions: { key, type, date, repo, url, private: false }
+ * @returns {Promise<object[]>} contributions: { key, type, date, repo, title, url, private: false }
  */
 export async function fetchContributions(token, { prAuthors, commitAuthors }) {
   const contributions = new Map();
@@ -401,7 +403,10 @@ export async function fetchContributions(token, { prAuthors, commitAuthors }) {
   for (const c of contributions.values()) {
     const fullName = publicRepos.get(c.repo);
     if (!fullName) continue;
-    result.push({ key: c.key, type: c.type, date: c.date, repo: fullName, url: c.url, private: false });
+    result.push({
+      key: c.key, type: c.type, date: c.date, repo: fullName,
+      title: c.title, url: c.url, private: false
+    });
   }
   result.sort((a, b) => a.date.localeCompare(b.date));
 

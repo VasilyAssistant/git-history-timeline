@@ -12,6 +12,7 @@ export function aggregateCommits(contributions) {
   const byDate = {};      // "2025-01-13" -> count
   const byYear = {};      // "2025" -> { "2025-01-13" -> count, ... }
   const repoCounts = {};  // "owner/name" -> count
+  const itemsByDate = {}; // "2025-01-13" -> [{ repo, type, title, url, date }, ...]
   let total = 0;
   let firstDate = null;
 
@@ -23,6 +24,13 @@ export function aggregateCommits(contributions) {
     const year = dateKey.substring(0, 4);
 
     byDate[dateKey] = (byDate[dateKey] || 0) + 1;
+    (itemsByDate[dateKey] = itemsByDate[dateKey] || []).push({
+      repo: item.repo,
+      type: item.type,
+      title: typeof item.title === 'string' ? item.title : '',
+      url: item.url,
+      date: item.date
+    });
     if (!byYear[year]) {
       byYear[year] = {};
     }
@@ -30,6 +38,14 @@ export function aggregateCommits(contributions) {
     repoCounts[item.repo] = (repoCounts[item.repo] || 0) + 1;
     total++;
     if (firstDate === null || dateKey < firstDate) firstDate = dateKey;
+  }
+
+  // Each day's items grouped by repository: busiest repository first, then by time
+  for (const items of Object.values(itemsByDate)) {
+    const perRepo = {};
+    for (const item of items) perRepo[item.repo] = (perRepo[item.repo] || 0) + 1;
+    items.sort((a, b) => perRepo[b.repo] - perRepo[a.repo] ||
+      a.repo.localeCompare(b.repo) || a.date.localeCompare(b.date));
   }
 
   const repos = Object.entries(repoCounts)
@@ -48,6 +64,7 @@ export function aggregateCommits(contributions) {
 
   return {
     byDate,
+    itemsByDate,   // Per-day items; each list's length equals byDate[day]
     byYear,
     yearTotals,
     yearMaxDaily,  // Per-year max for proper color scaling

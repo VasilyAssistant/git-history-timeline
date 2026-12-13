@@ -19,7 +19,8 @@ Every pull request and direct commit Vasily landed in a public repository, by da
 repository. Private repositories are neither shown nor counted. One contribution is a merged
 pull request (dated by its merge time) or a commit on a default branch that belongs to no pull
 request (dated by its author time). The page is scheduled to rebuild four times a day at 03:17,
-09:17, 15:17, and 21:17 UTC. The footer shows when it was last updated.
+09:17, 15:17, and 21:17 UTC. The footer shows when it was last updated. Hover, tap or focus a
+day square to see that day's pull requests and commits, grouped by repository.
 
 ## Widget
 
@@ -33,7 +34,8 @@ An animated widget plays the timeline one year at a time:
 Parameters: `duration` (seconds), `theme` (`dark` or `light`), `autoplay`, `speed`. The widget
 needs nothing from the host page; it posts its height to the parent as a
 `git-history-widget-resize` message for optional auto-resizing.
-Clicking the name or the grid opens the full timeline in a new tab.
+Clicking the name or the grid opens the full timeline in a new tab. Hovering a day shows its date,
+count and per-repository counts.
 
 ## Deployment
 

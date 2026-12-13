@@ -66,7 +66,7 @@ async function main() {
   }
   const prAuthors = prAuthorsArg.length > 0 ? prAuthorsArg : [username];
   const commitAuthors = commitAuthorsArg.length > 0 ? commitAuthorsArg : [username];
-  const cacheKey = JSON.stringify({ version: 'public-contributions-v1', username, prAuthors, commitAuthors });
+  const cacheKey = JSON.stringify({ version: 'public-contributions-v2', username, prAuthors, commitAuthors });
 
   let contributions;
 
@@ -74,7 +74,7 @@ async function main() {
     console.log('📦 Loading from cache...');
     const cached = JSON.parse(readFileSync(CACHE_FILE, 'utf-8'));
     if (targetUser && cached.key !== cacheKey) {
-      throw new Error('Cache was built for other authors; run without --cached');
+      throw new Error('Cache was built for other authors or by an older version; run without --cached');
     }
     contributions = publicOnly(cached.contributions);
     username = cached.username;
