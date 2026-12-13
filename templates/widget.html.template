@@ -108,6 +108,17 @@
       gap: 0.5rem;
     }
 
+    /* widget.html sits next to index.html, so ./ opens the full timeline, also from an iframe */
+    .site-link {
+      color: inherit;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .username .site-link:hover {
+      text-decoration: underline;
+    }
+
     .username {
       font-family: 'SF Mono', Monaco, Menlo, Consolas, monospace;
       font-size: 0.9rem;
@@ -411,7 +422,7 @@
     <div class="content-wrapper">
       <div class="header">
         <div class="username">
-          @<span id="username">loading...</span>
+          <a class="site-link" href="./" target="_blank" rel="noopener" title="Open the full timeline">@<span id="username">loading...</span></a>
           <span class="info-icon" id="infoIcon">
             i
             <div class="tooltip" id="tooltip">
@@ -442,7 +453,7 @@
       </div>
 
       <div class="graph-container">
-      <div class="graph">
+      <a class="site-link graph" href="./" target="_blank" rel="noopener" title="Open the full timeline">
         <div class="months-row" id="monthsRow"></div>
         <div class="graph-body">
           <div class="day-labels">
@@ -456,7 +467,7 @@
           </div>
           <div class="weeks" id="weeksContainer"></div>
         </div>
-      </div>
+      </a>
       <div class="legend">
         <span>Less</span>
         <div class="legend-cells">
