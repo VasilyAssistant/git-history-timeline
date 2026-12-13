@@ -23,12 +23,19 @@ export function buildWidgetData(username, aggregated) {
   const endMs = Date.parse(`${today}T00:00:00Z`);
   startMs = Math.min(startMs, endMs - 364 * DAY_MS);
 
+  // Per-day repository counts refer to repository names by index to keep the data small
+  const repoNames = [];
+  const repoIndex = new Map();
+  const itemsByDate = aggregated.itemsByDate || {};
+
   const days = [];
   for (let ms = startMs; ms <= endMs; ms += DAY_MS) {
     const date = new Date(ms).toISOString().split('T')[0];
     const count = aggregated.byDate[date] || 0;
     const level = getContributionLevel(count, aggregated.yearMaxDaily[date.slice(0, 4)] || 1);
-    days.push({ date, count, level });
+    const day = { date, count, level };
+    if (count > 0) day.repos = repoCounts(itemsByDate[date] || [], repoNames, repoIndex);
+    days.push(day);
   }
 
   return {
@@ -40,6 +47,22 @@ export function buildWidgetData(username, aggregated) {
     startDate: days[0].date,
     endDate: days[days.length - 1].date,
     totalDays: days.length,
+    repoNames,
     days
   };
+}
+
+/** [[repoNameIndex, count], ...] for one day, busiest repository first */
+function repoCounts(items, repoNames, repoIndex) {
+  const counts = new Map();
+  for (const item of items) counts.set(item.repo, (counts.get(item.repo) || 0) + 1);
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([name, count]) => {
+      if (!repoIndex.has(name)) {
+        repoIndex.set(name, repoNames.length);
+        repoNames.push(name);
+      }
+      return [repoIndex.get(name), count];
+    });
 }

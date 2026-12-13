@@ -329,6 +329,64 @@
     .day.level-3 { background: var(--level-3); }
     .day.level-4 { background: var(--level-4); }
 
+    /* Day popover; it ignores the pointer so a click still reaches the timeline link */
+    .day-popover {
+      position: fixed;
+      top: 0;
+      left: 0;
+      background: var(--bg-tertiary);
+      color: var(--text-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+      padding: 0.45rem 0.6rem;
+      font-size: 0.72rem;
+      line-height: 1.45;
+      overflow: hidden;
+      pointer-events: none;
+      z-index: 9999;
+    }
+
+    .day-popover[hidden] {
+      display: none;
+    }
+
+    .day-popover-head {
+      font-family: 'SF Mono', Monaco, Menlo, Consolas, monospace;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .day-popover-head strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .day-popover-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-top: 0.15rem;
+    }
+
+    .day-popover-repo {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .day-popover-count {
+      color: var(--accent);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .day-popover-more {
+      margin-top: 0.15rem;
+      color: var(--text-secondary);
+    }
+
     .legend {
       display: flex;
       align-items: center;
@@ -483,6 +541,8 @@
     </div>
   </div>
 
+  <div class="day-popover" id="dayPopover" hidden></div>
+
   <script>
     // Public contribution data, injected by src/build-widget.js
     const WIDGET_DATA = {{WIDGET_DATA}};
@@ -491,6 +551,7 @@
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const DAYS_IN_WINDOW = 365;
     const WEEKS_IN_WINDOW = 53; // 365 days plus up to 6 leading days always fit
+    const POPOVER_REPOS = 8;    // Repository rows in the day popover before "and N more"
 
     // Parse URL parameters
     const urlParams = new URLSearchParams(window.location.search);
@@ -509,6 +570,8 @@
       startTime: null,
       currentDayIndex: 0,
       isPlaying: false,
+      grid: null,          // Calendar grid currently shown
+      hoverCell: null,     // Cell under the pointer, for the day popover
       animationFrameId: null,
       monthLabelCache: new Map() // Cache month label elements
     };
@@ -524,7 +587,8 @@
       tooltipCommits: document.getElementById('tooltipCommits'),
       tooltipRepos: document.getElementById('tooltipRepos'),
       tooltipActiveDays: document.getElementById('tooltipActiveDays'),
-      tooltipRange: document.getElementById('tooltipRange')
+      tooltipRange: document.getElementById('tooltipRange'),
+      dayPopover: document.getElementById('dayPopover')
     };
 
     // Initialize
@@ -564,6 +628,19 @@
         
         elements.weeksContainer.appendChild(weekDiv);
       }
+
+      // Day popover follows the cell under the pointer
+      elements.weeksContainer.addEventListener('mouseover', (e) => {
+        const cell = e.target.closest('.day');
+        if (cell) {
+          animationState.hoverCell = cell;
+          updateDayPopover();
+        }
+      });
+      elements.weeksContainer.addEventListener('mouseleave', () => {
+        animationState.hoverCell = null;
+        updateDayPopover();
+      });
 
       // Start animation if autoplay and there is more than one year to play through
       if (config.autoplay && WIDGET_DATA.totalDays > DAYS_IN_WINDOW) {
@@ -696,7 +773,85 @@
             }
           }
         }
+        // The animation moves dates across cells, so the popover reads the frame just drawn
+        animationState.grid = calendarGrid;
+        updateDayPopover();
       });
+    }
+
+    function formatDay(date) {
+      const [y, m, d] = date.split('-');
+      return `${MONTHS[parseInt(m, 10) - 1]} ${parseInt(d, 10)}, ${y}`;
+    }
+
+    function popoverElement(tag, className, text) {
+      const node = document.createElement(tag);
+      node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    // Show the date, count and per-repository counts of the hovered cell's current day
+    function updateDayPopover() {
+      const popover = elements.dayPopover;
+      const cell = animationState.hoverCell;
+      const grid = animationState.grid;
+      const day = cell && grid
+        ? grid[parseInt(cell.dataset.weekIndex, 10)][parseInt(cell.dataset.dayIndex, 10)]
+        : null;
+      if (!day || !day.date) {
+        popover.hidden = true;
+        popover.dataset.date = '';
+        return;
+      }
+
+      if (popover.hidden || popover.dataset.date !== day.date) {
+        popover.dataset.date = day.date;
+        popover.replaceChildren();
+        const head = popoverElement('div', 'day-popover-head');
+        if (day.count === 0) {
+          head.textContent = `No contributions on ${formatDay(day.date)}`;
+        } else {
+          const count = `${day.count.toLocaleString('en-US')} ${day.count === 1 ? 'contribution' : 'contributions'}`;
+          head.append(popoverElement('strong', '', count), ` on ${formatDay(day.date)}`);
+        }
+        popover.append(head);
+
+        const repos = day.repos || [];
+        for (const [index, count] of repos.slice(0, POPOVER_REPOS)) {
+          const row = popoverElement('div', 'day-popover-row');
+          row.append(
+            popoverElement('span', 'day-popover-repo', WIDGET_DATA.repoNames[index] || ''),
+            popoverElement('span', 'day-popover-count', count.toLocaleString('en-US'))
+          );
+          popover.append(row);
+        }
+        if (repos.length > POPOVER_REPOS) {
+          const more = repos.length - POPOVER_REPOS;
+          popover.append(popoverElement('div', 'day-popover-more',
+            `and ${more} more ${more === 1 ? 'repository' : 'repositories'}`));
+        }
+        popover.hidden = false;
+      }
+
+      // Above the cell, or below when there is no room; kept inside the frame
+      const margin = 8;
+      const gap = 6;
+      // clientWidth/clientHeight exclude scrollbars, unlike innerWidth/innerHeight
+      const viewWidth = document.documentElement.clientWidth;
+      const viewHeight = document.documentElement.clientHeight;
+      popover.style.maxWidth = `${Math.min(320, viewWidth - 2 * margin)}px`;
+      popover.style.maxHeight = `${viewHeight - 2 * margin}px`;
+      const rect = cell.getBoundingClientRect();
+      const width = popover.offsetWidth;
+      const height = popover.offsetHeight;
+      let top = rect.top - gap - height;
+      if (top < margin) top = Math.min(rect.bottom + gap, viewHeight - height - margin);
+      top = Math.max(margin, top);
+      let left = rect.left + rect.width / 2 - width / 2;
+      left = Math.max(margin, Math.min(left, viewWidth - width - margin));
+      popover.style.left = `${left}px`;
+      popover.style.top = `${top}px`;
     }
 
     // Update month labels with optimized DOM manipulation
