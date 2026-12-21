@@ -394,26 +394,107 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
     .day.level-3 { background: var(--level-3); }
     .day.level-4 { background: var(--level-4); }
 
-    /* Tooltip - rendered via JavaScript */
-    .tooltip {
+    .day:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    /* Day popover - built with DOM methods from the day-items data */
+    .popover {
       position: fixed;
+      top: 0;
+      left: 0;
       background: var(--bg-tertiary);
       color: var(--text-primary);
-      padding: 0.4rem 0.6rem;
+      padding: 0.5rem 0.65rem;
       border-radius: 6px;
-      font-size: 0.7rem;
-      font-family: 'SF Mono', Monaco, Menlo, Consolas, 'Liberation Mono', 'Courier New', monospace;
-      white-space: nowrap;
-      pointer-events: none;
+      font-size: 0.75rem;
+      line-height: 1.4;
       border: 1px solid var(--border-color);
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
       z-index: 9999;
-      opacity: 0;
-      transition: opacity 0.1s ease;
+      max-width: 360px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
     }
 
-    .tooltip.visible {
-      opacity: 1;
+    .popover[hidden] {
+      display: none;
+    }
+
+    .popover-head {
+      font-family: 'SF Mono', Monaco, Menlo, Consolas, 'Liberation Mono', 'Courier New', monospace;
+      color: var(--text-secondary);
+    }
+
+    .popover-head strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .popover-repo {
+      display: flex;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-top: 0.4rem;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .popover-repo-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .popover-repo-count {
+      flex-shrink: 0;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .popover ul {
+      list-style: none;
+    }
+
+    .popover li {
+      display: flex;
+      gap: 0.35rem;
+      padding-left: 0.15rem;
+      min-width: 0;
+    }
+
+    .popover-kind {
+      flex-shrink: 0;
+      color: var(--text-muted);
+      font-family: 'SF Mono', Monaco, Menlo, Consolas, 'Liberation Mono', 'Courier New', monospace;
+      font-size: 0.65rem;
+      line-height: 1.6;
+    }
+
+    .popover li a,
+    .popover li span.popover-title {
+      color: var(--accent);
+      text-decoration: none;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .popover li span.popover-title {
+      color: var(--text-primary);
+    }
+
+    .popover li a:hover,
+    .popover li a:focus-visible {
+      text-decoration: underline;
+    }
+
+    .popover-more {
+      margin-top: 0.35rem;
+      color: var(--text-secondary);
     }
 
     /* Legend */
@@ -614,8 +695,9 @@ ${renderRepos(commits.repos || [], totalCommits)}
 ${footerContent}
   </div>
 
-  <!-- Tooltip element -->
-  <div class="tooltip" id="tooltip"></div>
+  <!-- Day popover, filled from the day-items data -->
+  <div class="popover" id="popover" hidden></div>
+  <script type="application/json" id="day-items">${dayItemsJson(commits.itemsByDate)}</script>
 
   <script>
     // Theme toggle
@@ -652,40 +734,215 @@ ${footerContent}
       }
     }
 
-    // Tooltip handling
-    const tooltip = document.getElementById('tooltip');
-    
-    document.querySelectorAll('.day[data-tooltip]').forEach(day => {
-      day.addEventListener('mouseenter', (e) => {
-        const text = e.target.getAttribute('data-tooltip');
-        if (!text) return;
-        
-        tooltip.textContent = text;
-        tooltip.classList.add('visible');
-        
-        const rect = e.target.getBoundingClientRect();
-        const tooltipRect = tooltip.getBoundingClientRect();
-        
-        let left = rect.left + rect.width / 2 - tooltipRect.width / 2;
-        let top = rect.top - tooltipRect.height - 8;
-        
-        // Keep tooltip on screen
-        if (left < 8) left = 8;
-        if (left + tooltipRect.width > window.innerWidth - 8) {
-          left = window.innerWidth - tooltipRect.width - 8;
+    // Day popover: date, count, then the day's items grouped by repository
+    const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const KIND_LABELS = { pr: 'PR', commit: 'commit' };
+    const dayItems = JSON.parse(document.getElementById('day-items').textContent);
+    const popover = document.getElementById('popover');
+    let popoverCell = null;
+    let hideTimer = null;
+
+    function formatDay(date) {
+      const [y, m, d] = date.split('-');
+      return MONTH_NAMES[parseInt(m, 10) - 1] + ' ' + parseInt(d, 10) + ', ' + y;
+    }
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function fillPopover(cell) {
+      const date = cell.dataset.date;
+      const count = parseInt(cell.dataset.count, 10) || 0;
+      const groups = dayItems[date] || [];
+      popover.replaceChildren();
+
+      const head = el('div', 'popover-head');
+      if (count === 0) {
+        head.textContent = 'No contributions on ' + formatDay(date);
+      } else {
+        head.append(el('strong', '', count.toLocaleString('en-US') + (count === 1 ? ' contribution' : ' contributions')),
+          ' on ' + formatDay(date));
+      }
+      popover.append(head);
+
+      let shown = 0;
+      for (const [repo, repoCount, items] of groups) {
+        const header = el('div', 'popover-repo');
+        header.append(el('span', 'popover-repo-name', repo), el('span', 'popover-repo-count', repoCount.toLocaleString('en-US')));
+        popover.append(header);
+        if (items.length === 0) continue;
+        const list = el('ul');
+        popover.append(list);
+        for (const [kind, title, url] of items) {
+          shown++;
+          const li = el('li');
+          li.append(el('span', 'popover-kind', KIND_LABELS[kind] || kind));
+          const text = title || url;
+          let link;
+          if (typeof url === 'string' && url.startsWith('https://github.com/')) {
+            link = el('a', '', text);
+            link.href = url;
+            link.target = '_blank';
+            link.rel = 'noopener';
+          } else {
+            link = el('span', 'popover-title', text);
+          }
+          link.title = text;
+          li.append(link);
+          list.append(li);
         }
-        if (top < 8) {
-          top = rect.bottom + 8; // Show below if no room above
-        }
-        
-        tooltip.style.left = left + 'px';
-        tooltip.style.top = top + 'px';
-      });
-      
-      day.addEventListener('mouseleave', () => {
-        tooltip.classList.remove('visible');
-      });
+      }
+      if (count > shown) {
+        popover.append(el('div', 'popover-more', 'and ' + (count - shown).toLocaleString('en-US') + ' more'));
+      }
+    }
+
+    function placePopover(cell) {
+      const margin = 8;
+      const gap = 6;
+      // clientWidth/clientHeight exclude scrollbars, unlike innerWidth/innerHeight
+      const viewWidth = document.documentElement.clientWidth;
+      const viewHeight = document.documentElement.clientHeight;
+      const rect = cell.getBoundingClientRect();
+      popover.style.maxHeight = '';
+      popover.style.maxWidth = Math.min(360, viewWidth - 2 * margin) + 'px';
+      const width = popover.offsetWidth;
+      const height = popover.offsetHeight;
+      const above = rect.top - gap - margin;
+      const below = viewHeight - rect.bottom - gap - margin;
+      let top;
+      if (height <= above) {
+        top = rect.top - gap - height;
+      } else if (height <= below) {
+        top = rect.bottom + gap;
+      } else if (above >= below) {
+        popover.style.maxHeight = above + 'px';
+        top = margin;
+      } else {
+        popover.style.maxHeight = below + 'px';
+        top = rect.bottom + gap;
+      }
+      let left = rect.left + rect.width / 2 - width / 2;
+      left = Math.max(margin, Math.min(left, viewWidth - width - margin));
+      popover.style.left = left + 'px';
+      popover.style.top = top + 'px';
+    }
+
+    function showPopover(cell) {
+      clearTimeout(hideTimer);
+      if (popoverCell !== cell || popover.hidden) {
+        popoverCell = cell;
+        fillPopover(cell);
+        popover.hidden = false;
+      }
+      placePopover(cell);
+    }
+
+    function hidePopover() {
+      clearTimeout(hideTimer);
+      popover.hidden = true;
+      popoverCell = null;
+    }
+
+    // A short delay lets the pointer travel from the square into the popover
+    function scheduleHide() {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        // Keyboard focus inside the popover keeps it open; a link focused by a mouse click does not.
+        // While the window is in the background (e.g. a link opened a tab) it stays as it was.
+        if (!document.hasFocus()) return;
+        const active = document.activeElement;
+        if (!(popover.contains(active) && active.matches(':focus-visible'))) hidePopover();
+      }, 250);
+    }
+
+    function dayCell(target) {
+      return target instanceof Element ? target.closest('.day[data-date]') : null;
+    }
+
+    document.addEventListener('mouseover', (e) => {
+      const cell = dayCell(e.target);
+      if (cell) showPopover(cell);
     });
+    document.addEventListener('mouseout', (e) => {
+      if (dayCell(e.target) && !dayCell(e.relatedTarget)) scheduleHide();
+    });
+    popover.addEventListener('mouseenter', () => clearTimeout(hideTimer));
+    popover.addEventListener('mouseleave', scheduleHide);
+
+    // Keyboard focus and taps open it too
+    document.addEventListener('focusin', (e) => {
+      const cell = dayCell(e.target);
+      if (cell) showPopover(cell);
+      else if (popover.contains(e.target)) clearTimeout(hideTimer);
+    });
+    document.addEventListener('focusout', (e) => {
+      if (dayCell(e.target) || popover.contains(e.target)) {
+        const next = e.relatedTarget;
+        if (!next || !(popover.contains(next) || dayCell(next))) scheduleHide();
+      }
+    });
+    document.addEventListener('click', (e) => {
+      const cell = dayCell(e.target);
+      if (cell) showPopover(cell);
+      else if (!popover.contains(e.target)) hidePopover();
+    });
+    function popoverLinks() {
+      return [...popover.querySelectorAll('a[href]')];
+    }
+
+    document.addEventListener('keydown', (e) => {
+      const dayTarget = dayCell(e.target);
+      // Enter or Space opens the focused day's popover, e.g. after Escape or after hovering another day
+      if (dayTarget && (popover.hidden || popoverCell !== dayTarget) && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        showPopover(dayTarget);
+        return;
+      }
+      if (popover.hidden) return;
+      const inPopover = popover.contains(document.activeElement);
+      if (e.key === 'Escape') {
+        // Return focus first: focusing the cell shows the same popover, then it closes
+        const cell = popoverCell;
+        if (inPopover && cell) cell.focus();
+        hidePopover();
+        return;
+      }
+      const cell = dayTarget;
+      if (cell && cell === popoverCell && (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown')) {
+        // Move from the day into its links
+        const links = popoverLinks();
+        if (links.length > 0) {
+          e.preventDefault();
+          links[0].focus();
+        }
+        return;
+      }
+      if (!inPopover) return;
+      const links = popoverLinks();
+      const index = links.indexOf(document.activeElement);
+      if (e.key === 'Tab') {
+        // Tab moves through the links; leaving them returns to the day and closes the popover.
+        // Past the last link the default Tab then continues from the day in page order.
+        const leaving = e.shiftKey ? index <= 0 : index === links.length - 1;
+        if (!leaving) return;
+        if (e.shiftKey) e.preventDefault();
+        const day = popoverCell;
+        if (day) day.focus();
+        hidePopover();
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && links.length > 0) {
+        // The arrow keys cycle through the links
+        e.preventDefault();
+        const step = e.key === 'ArrowUp' ? links.length - 1 : 1;
+        links[(index + step) % links.length].focus();
+      }
+    });
+    window.addEventListener('resize', () => { if (popoverCell) placePopover(popoverCell); });
+    window.addEventListener('scroll', () => { if (popoverCell) placePopover(popoverCell); }, { passive: true });
 
     ${embed ? `
     // Auto-resize for embed mode
@@ -727,11 +984,13 @@ function renderYear(year, commits) {
         return '<div class="day outside"></div>';
       }
       
-      const tooltip = day.count === 0
+      const label = day.count === 0
         ? `No contributions on ${formatDate(day.date)}`
         : `${plural(day.count, 'contribution')} on ${formatDate(day.date)}`;
-      
-      return `<div class="day level-${day.level}" data-tooltip="${tooltip}" data-date="${day.date}"></div>`;
+      // Active days are focusable so keyboard users can open their popover
+      const focus = day.count > 0 ? ' tabindex="0" role="button"' : '';
+
+      return `<div class="day level-${day.level}" data-date="${day.date}" data-count="${day.count}" aria-label="${label}"${focus}></div>`;
     }).join('');
     
     return `<div class="week">${daysHtml}</div>`;
@@ -815,6 +1074,50 @@ function renderRepos(repos, totalCommits) {
     <section class="repos">
       <h2>Public repositories</h2>${rows}
     </section>`;
+}
+
+/** Most items listed in one day's popover; the rest are summed as "and N more" */
+const POPOVER_ITEMS = 10;
+
+/**
+ * Per-day popover data as JSON for a script element:
+ * date -> [[repo, repoCount, [[kind, title, url], ...]], ...], busiest repository first.
+ * Every repository is listed with its count; the item slots are shared round-robin,
+ * so each repository gets one item before any gets a second.
+ * "<" is escaped so the data cannot close the script element.
+ */
+function dayItemsJson(itemsByDate = {}) {
+  const data = {};
+  for (const [date, items] of Object.entries(itemsByDate)) {
+    const groups = [];
+    const byRepo = new Map();
+    for (const item of items) {
+      if (!byRepo.has(item.repo)) {
+        const group = [item.repo, 0, []];
+        byRepo.set(item.repo, { group, items: [] });
+        groups.push(group);
+      }
+      const entry = byRepo.get(item.repo);
+      entry.group[1]++;
+      entry.items.push(item);
+    }
+    const entries = [...byRepo.values()];
+    let slots = POPOVER_ITEMS;
+    for (let round = 0; slots > 0; round++) {
+      let added = false;
+      for (const entry of entries) {
+        if (slots === 0) break;
+        const item = entry.items[round];
+        if (!item) continue;
+        entry.group[2].push([item.type, item.title, item.url]);
+        slots--;
+        added = true;
+      }
+      if (!added) break;
+    }
+    data[date] = groups;
+  }
+  return JSON.stringify(data).replace(/</g, '\\u003c');
 }
 
 function escapeHtml(text) {
