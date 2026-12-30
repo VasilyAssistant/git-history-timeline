@@ -65,9 +65,7 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
   const headerContent = embed ? `
       <div class="username">@${escapeHtml(username)}</div>
       ${statsHtml}` : `
-      <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme">
-        🌙
-      </button>
+      <button class="theme" type="button"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><span class="sun">Switch to the dark theme</span><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg><span class="moon">Switch to the light theme</span></button>
       <h1>${escapeHtml(PAGE_TITLE)}</h1>
       <p class="subtitle">${escapeHtml(PAGE_SUBTITLE)}</p>
       <div class="username">@${escapeHtml(username)}</div>
@@ -117,21 +115,23 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
       --cell-radius: 2px;
     }
 
-    [data-theme="light"] {
-      --bg-primary: #ffffff;
-      --bg-secondary: #f6f8fa;
-      --bg-tertiary: #eaeef2;
-      --text-primary: #1f2328;
-      --text-secondary: #656d76;
-      --text-muted: #57606a;
-      --border-color: #d0d7de;
-      --accent: #0969da;
-      
-      --level-0: #ebedf0;
-      --level-1: #9be9a8;
-      --level-2: #40c463;
-      --level-3: #30a14e;
-      --level-4: #216e39;
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg-primary: #ffffff;
+        --bg-secondary: #f6f8fa;
+        --bg-tertiary: #eaeef2;
+        --text-primary: #1f2328;
+        --text-secondary: #656d76;
+        --text-muted: #57606a;
+        --border-color: #d0d7de;
+        --accent: #0969da;
+
+        --level-0: #ebedf0;
+        --level-1: #9be9a8;
+        --level-2: #40c463;
+        --level-3: #30a14e;
+        --level-4: #216e39;
+      }
     }
 
     * {
@@ -157,26 +157,21 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
       margin: 0 auto;
     }
 
-    /* Theme toggle */
-    .theme-toggle {
-      position: fixed;
-      top: 0.75rem;
-      right: 0.75rem;
-      background: var(--bg-secondary);
-      border: 1px solid var(--border-color);
-      border-radius: 6px;
-      padding: 0.4rem 0.5rem;
-      cursor: pointer;
-      font-size: 1rem;
-      line-height: 1;
-      z-index: 1000;
-      transition: all 0.15s ease;
+    /* The button for the theme: a sun in the light theme, a moon in the dark one. */
+    .theme { position: absolute; display: grid; flex: none; place-items: center; width: 40px; height: 40px; padding: 0;
+      border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; }
+    .theme:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+    .theme:focus-visible { outline: 2px solid currentColor; }
+    .theme svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .theme span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .theme .moon { display: none; }
+    @media (prefers-color-scheme: dark) {
+      .theme .moon { display: block; }
+      .theme .sun { display: none; }
     }
-
-    .theme-toggle:hover {
-      border-color: var(--accent);
-      background: var(--bg-tertiary);
-    }
+    .container { position: relative; }
+    .container .theme { top: -0.25rem; right: 0; }
+    header h1 { padding: 0 2.5rem; }
 
     /* Header */
     header {
@@ -642,7 +637,6 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
       .month-label { font-size: 0.5rem; }
       .legend { font-size: 0.55rem; }
       
-      .theme-toggle { top: 0.4rem; right: 0.4rem; padding: 0.3rem; font-size: 0.85rem; }
       footer { padding: 0.75rem 0; font-size: 0.65rem; }
     }
 
@@ -682,6 +676,53 @@ function renderTimelineHTML({ username, commits, totalCommits, repoCount, embed 
       .graph-container { padding: 0.3rem; }
     }
   </style>
+  <script>
+    // The theme follows the system until the visitor picks the other one; picking the theme of the system again forgets the choice.
+    (function () {
+      var system = matchMedia("(prefers-color-scheme: dark)"), chosen = null, original = new Map();
+      try { chosen = localStorage.getItem("theme"); } catch (e) {}
+      // ?theme=light or ?theme=dark, for a page inside another one, wins over the stored choice.
+      var asked = new URLSearchParams(location.search).get("theme");
+      if (asked === "light" || asked === "dark") chosen = asked;
+      if (chosen !== "light" && chosen !== "dark") chosen = null;
+      function shown() { return chosen || (system.matches ? "dark" : "light"); }
+      // The media query of a style rule, a picture or a meta element, answered by the choice instead of the system.
+      function answer(owner, media, put) {
+        if (!original.has(owner)) original.set(owner, media);
+        media = original.get(owner);
+        if (!/prefers-color-scheme/.test(media)) return;
+        put(!chosen ? media : media.replace(/\\(prefers-color-scheme:\\s*(\\w+)\\)/g, function (all, theme) {
+          return theme === chosen ? "(min-width: 0px)" : "(max-width: 0px)";
+        }));
+      }
+      function paint() {
+        document.documentElement.style.colorScheme = chosen || "";
+        [].forEach.call(document.styleSheets, function (sheet) {
+          [].forEach.call(sheet.cssRules, function (rule) {
+            if (rule.media) answer(rule, rule.media.mediaText, function (media) { rule.media.mediaText = media; });
+          });
+        });
+        document.querySelectorAll("source[media], meta[media]").forEach(function (element) {
+          answer(element, element.media, function (media) { if (element.media !== media) element.media = media; });
+        });
+      }
+      paint();
+      document.addEventListener("DOMContentLoaded", function () {
+        paint();
+        var button = document.querySelector(".theme");
+        if (!button) return;
+        function name() { button.title = button.innerText.trim(); }
+        button.addEventListener("mouseenter", name);
+        button.addEventListener("click", function () {
+          var next = shown() === "dark" ? "light" : "dark";
+          chosen = next === (system.matches ? "dark" : "light") ? null : next;
+          try { if (chosen) localStorage.setItem("theme", chosen); else localStorage.removeItem("theme"); } catch (e) {}
+          paint();
+          name();
+        });
+      });
+    })();
+  </script>
 </head>
 <body>
   <div class="container">
@@ -700,40 +741,6 @@ ${footerContent}
   <script type="application/json" id="day-items">${dayItemsJson(commits.itemsByDate)}</script>
 
   <script>
-    // Theme toggle
-    function toggleTheme() {
-      const html = document.documentElement;
-      const current = html.getAttribute('data-theme');
-      const next = current === 'light' ? 'dark' : 'light';
-      html.setAttribute('data-theme', next);
-      const toggle = document.querySelector('.theme-toggle');
-      if (toggle) {
-        toggle.textContent = next === 'light' ? '☀️' : '🌙';
-      }
-      localStorage.setItem('theme', next);
-    }
-
-    // Load theme from URL parameter (for embed), localStorage, or default
-    const urlParams = new URLSearchParams(window.location.search);
-    const themeParam = urlParams.get('theme'); // ?theme=light or ?theme=dark
-    
-    let theme = null;
-    if (themeParam === 'light' || themeParam === 'dark') {
-      // URL parameter takes precedence (useful for embedding)
-      theme = themeParam;
-    } else {
-      // Fall back to saved theme
-      theme = localStorage.getItem('theme');
-    }
-    
-    if (theme) {
-      document.documentElement.setAttribute('data-theme', theme);
-      const toggle = document.querySelector('.theme-toggle');
-      if (toggle) {
-        toggle.textContent = theme === 'light' ? '☀️' : '🌙';
-      }
-    }
-
     // Day popover: date, count, then the day's items grouped by repository
     const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const KIND_LABELS = { pr: 'PR', commit: 'commit' };
